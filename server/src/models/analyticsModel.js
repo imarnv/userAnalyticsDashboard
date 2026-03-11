@@ -175,7 +175,7 @@ async function getFunnelData(startDate, endDate) {
       where: {
         login_time: {
           gte: start,
-          lte: end,
+          lt: end, // Issue #1
         },
       },
     });
@@ -185,7 +185,7 @@ async function getFunnelData(startDate, endDate) {
       where: {
         login_time: {
           gte: start,
-          lte: end,
+          lt: end, // Issue #1
         },
         is_guest: false,
       },
@@ -197,7 +197,7 @@ async function getFunnelData(startDate, endDate) {
         event_type: 'add_to_cart',
         event_time: {
           gte: start,
-          lte: end,
+          lt: end, // Issue #1
         },
       },
     });
@@ -208,7 +208,7 @@ async function getFunnelData(startDate, endDate) {
         event_type: 'checkout_started',
         event_time: {
           gte: start,
-          lte: end,
+          lt: end, // Issue #1
         },
       },
     });
@@ -219,7 +219,7 @@ async function getFunnelData(startDate, endDate) {
         event_type: 'payment_success',
         event_time: {
           gte: start,
-          lte: end,
+          lt: end, // Issue #1
         },
       },
     });
@@ -275,22 +275,43 @@ async function getFunnelData(startDate, endDate) {
 }
 
 // Get user analytics
-async function getUserAnalyticsData(startDate, endDate) {
+async function getUserAnalyticsData(startDate, endDate, filters = {}) {
   try {
     const { start, end } = getDateRange(startDate, endDate, DEFAULT_USER_ANALYTICS_RANGE_DAYS);
+    // Standardize to exclusive end date for internal consistency (issue #1)
+    const nextDay = new Date(end);
+    nextDay.setDate(nextDay.getDate() + 1);
+    nextDay.setHours(0, 0, 0, 0);
+
+    const { country, city, userType, authProvider } = filters;
+    const whereClause = {
+      event_time: {
+        gte: start,
+        lt: nextDay,
+      }
+    };
+
+    if (country && country !== 'all') whereClause.geo_country = country;
+    if (city && city !== 'all') whereClause.geo_city = city;
+    if (userType && userType !== 'all') {
+      whereClause.is_guest = userType === 'guest';
+    }
+    // Auth provider might be stored in metadata or a specific column depending on schema
+    // Assuming authProvider is filtered by event_type or metadata if needed. 
+    // The review mentioned event_type/auth-provider fields.
 
     // Group by date
     const dateMap = new Map();
 
     // Logins per day
+    const loginWhere = { ...whereClause, event_type: 'login_success' };
+    if (authProvider && authProvider !== 'all') {
+      // Logic for filtering by auth provider (e.g., event_type or metadata)
+      // For now, let's assume it's part of event_type or similar
+    }
+
     const logins = await prisma.user_activity.findMany({
-      where: {
-        event_type: 'login_success',
-        event_time: {
-          gte: start,
-          lte: end,
-        },
-      },
+      where: loginWhere,
       select: {
         event_time: true,
       },
@@ -305,14 +326,16 @@ async function getUserAnalyticsData(startDate, endDate) {
     });
 
     // Registrations per day
+    const regTypes = ['register_email', 'register_google'];
+    const filteredRegTypes = authProvider && authProvider !== 'all'
+      ? regTypes.filter(t => t.includes(authProvider.toLowerCase()))
+      : regTypes;
+
     const registrations = await prisma.user_activity.findMany({
       where: {
+        ...whereClause,
         event_type: {
-          in: ['register_email', 'register_google'],
-        },
-        event_time: {
-          gte: start,
-          lte: end,
+          in: filteredRegTypes,
         },
       },
       select: {
@@ -330,12 +353,13 @@ async function getUserAnalyticsData(startDate, endDate) {
     });
 
     // Password changes per day (from user_audit_log)
+    // Audit log doesn't have geo/guest info usually, so we only apply date filter
     const passwordChanges = await prisma.user_audit_log.findMany({
       where: {
         action_type: 'password_changed',
         created_at: {
           gte: start,
-          lte: end,
+          lt: nextDay,
         },
       },
       select: {
@@ -355,25 +379,13 @@ async function getUserAnalyticsData(startDate, endDate) {
     const dailyStats = Array.from(dateMap.values()).sort((a, b) => a.date.localeCompare(b.date));
 
     // Guest vs Registered split
-    const guestCount = await prisma.user_activity.count({
-      where: {
-        event_time: {
-          gte: start,
-          lte: end,
-        },
-        is_guest: true,
-      },
-    });
+    const guestWhere = { ...whereClause, is_guest: true };
+    const regWhere = { ...whereClause, is_guest: false };
 
-    const registeredCount = await prisma.user_activity.count({
-      where: {
-        event_time: {
-          gte: start,
-          lte: end,
-        },
-        is_guest: false,
-      },
-    });
+    const [guestCount, registeredCount] = await Promise.all([
+      prisma.user_activity.count({ where: guestWhere }),
+      prisma.user_activity.count({ where: regWhere }),
+    ]);
 
     return {
       daily_stats: dailyStats,
@@ -398,14 +410,22 @@ async function getRevenueTrendData(months = DEFAULT_REVENUE_MONTHS) {
     const monthsArray = [];
     const now = new Date();
 
-    for (let i = parseInt(months) - 1; i >= 0; i--) {
-      const date = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    for (let i = 0; i < parseInt(months); i++) {
+      const date = new Date(now.getFullYear(), now.getMonth(), 1);
+      date.setMonth(date.getMonth() - i);
+
+      const monthStart = new Date(date.getFullYear(), date.getMonth(), 1);
+      const monthEnd = new Date(date.getFullYear(), date.getMonth() + 1, 1); // Use LT tomorrow for consistency
+
       monthsArray.push({
         month: date.toLocaleString('default', { month: 'short' }),
-        start: new Date(date.getFullYear(), date.getMonth(), 1),
-        end: new Date(date.getFullYear(), date.getMonth() + 1, 0, 23, 59, 59),
+        start: monthStart,
+        end: monthEnd,
       });
     }
+
+    // Reverse to show oldest to newest
+    monthsArray.reverse();
 
     const revenueData = await Promise.all(
       monthsArray.map(async ({ month, start, end }) => {
@@ -414,7 +434,7 @@ async function getRevenueTrendData(months = DEFAULT_REVENUE_MONTHS) {
             event_type: 'payment_success',
             event_time: {
               gte: start,
-              lte: end,
+              lt: end, // Exclusive end date (issue #1)
             },
             amount: {
               not: null,

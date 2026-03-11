@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ override: true });
 const express = require('express');
 const cors = require('cors');
 const prisma = require('./src/prisma');
@@ -21,7 +21,10 @@ app.set('json replacer', (key, value) =>
 // ──────────────────────────────────────────
 // Core Middleware
 // ──────────────────────────────────────────
-app.use(cors({ origin: true, credentials: true }));
+app.use(cors({
+  origin: process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : 'http://localhost:3000',
+  credentials: true
+}));
 app.use(express.json());
 
 // ──────────────────────────────────────────
@@ -99,7 +102,12 @@ app.listen(port, () => {
   if (!process.env.DATABASE_URL) {
     logger.warn('DATABASE_URL not set.');
   } else {
-    logger.info('Using DATABASE_URL from environment');
+    try {
+      const dbUrl = new URL(process.env.DATABASE_URL.startsWith('mysql://') ? process.env.DATABASE_URL : `mysql://${process.env.DATABASE_URL}`);
+      logger.info(`Using DATABASE_URL from environment (User: ${dbUrl.username}, Host: ${dbUrl.host})`);
+    } catch (e) {
+      logger.info('Using DATABASE_URL from environment');
+    }
   }
 });
 

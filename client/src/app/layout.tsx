@@ -20,6 +20,7 @@ export default function RootLayout({
       <body className={inter.className}>
         {children}
         <Script
+          id="clarity-script" // Added id as per instruction
           strategy="afterInteractive"
           dangerouslySetInnerHTML={{
             __html: `

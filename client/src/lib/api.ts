@@ -137,13 +137,19 @@ export const fetchFunnel = async (
  */
 export const fetchUserAnalytics = async (
   startDate?: string,
-  endDate?: string
-): Promise<ApiResponse<UserAnalyticsData>> => {
+  endDate?: string,
+  filters?: {
+    country?: string;
+    city?: string;
+    userType?: string;
+    authProvider?: string;
+  }
+): Promise<UserAnalyticsData> => {
   return withRetry(async () => {
     const res = await api.get<ApiResponse<UserAnalyticsData>>('/api/v1/analytics/users', {
-      params: { startDate, endDate },
+      params: { startDate, endDate, ...filters },
     });
-    return res.data;
+    return assertSuccess(res.data, '/api/v1/analytics/users');
   });
 };
 

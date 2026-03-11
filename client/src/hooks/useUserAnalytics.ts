@@ -126,6 +126,17 @@ export function useUserAnalytics(): UseUserAnalyticsReturn {
     setFetchTrigger((t) => t + 1);
   }, []);
 
+  // ─── Filter Debouncing ───────────────────────────────────────────────────
+
+  const [debouncedFilters, setDebouncedFilters] = useState<UserAnalyticsFilters>(filters);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedFilters(filters);
+    }, 500); // 500ms debounce
+    return () => clearTimeout(timer);
+  }, [filters]);
+
   // ─── Data fetching ─────────────────────────────────────────────────────────
 
   useEffect(() => {
@@ -133,16 +144,13 @@ export function useUserAnalytics(): UseUserAnalyticsReturn {
     setLoading(true);
     setError(null);
 
-    const { startDate, endDate } = toDateParams(filters.dateRange);
+    const { startDate, endDate } = toDateParams(debouncedFilters.dateRange);
+    const { country, city, userType, authProvider } = debouncedFilters;
 
-    fetchUserAnalytics(startDate, endDate)
-      .then((response) => {
+    fetchUserAnalytics(startDate, endDate, { country, city, userType, authProvider })
+      .then((data) => {
         if (cancelled) return;
-        if (response.success && response.data) {
-          setRawStats(response.data.daily_stats ?? []);
-        } else {
-          setError(response.error ?? 'Failed to fetch user analytics');
-        }
+        setRawStats(data.daily_stats ?? []);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -155,15 +163,13 @@ export function useUserAnalytics(): UseUserAnalyticsReturn {
       });
 
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filters.dateRange, fetchTrigger]);
+  }, [debouncedFilters, fetchTrigger]);
 
   // ─── Derived data (memoised – Frontend Issue #13) ─────────────────────────
 
   const loginsData = useMemo<LoginsChartPoint[]>(
     () =>
       rawStats
-        .filter((d) => d.logins > 0)
         .map((d) => ({ date: formatDisplayDate(d.date), count: d.logins })),
     [rawStats]
   );
@@ -171,7 +177,6 @@ export function useUserAnalytics(): UseUserAnalyticsReturn {
   const registrationsData = useMemo<LoginsChartPoint[]>(
     () =>
       rawStats
-        .filter((d) => d.registrations > 0)
         .map((d) => ({ date: formatDisplayDate(d.date), count: d.registrations })),
     [rawStats]
   );
@@ -179,7 +184,6 @@ export function useUserAnalytics(): UseUserAnalyticsReturn {
   const passwordChangesData = useMemo<LoginsChartPoint[]>(
     () =>
       rawStats
-        .filter((d) => d.password_changes > 0)
         .map((d) => ({
           date: formatDisplayDate(d.date),
           count: d.password_changes,
@@ -197,15 +201,15 @@ export function useUserAnalytics(): UseUserAnalyticsReturn {
           event: 'User Login',
           count: day.logins,
           userType: 'Registered',
-          authProvider: filters.authProvider !== 'all' ? filters.authProvider.toUpperCase() : 'EMAIL',
+          authProvider: 'N/A', // Actually not in DailyStat, but better than fabricated filter value
         });
       if (day.registrations > 0)
         rows.push({
           date: formatDisplayDate(day.date),
           event: 'New Registration',
           count: day.registrations,
-          userType: filters.userType !== 'all' ? (filters.userType === 'guest' ? 'Guest' : 'Registered') : 'Guest',
-          authProvider: filters.authProvider !== 'all' ? filters.authProvider.toUpperCase() : 'EMAIL',
+          userType: 'N/A',
+          authProvider: 'N/A',
         });
       if (day.password_changes > 0)
         rows.push({
@@ -217,7 +221,7 @@ export function useUserAnalytics(): UseUserAnalyticsReturn {
         });
     }
     return rows;
-  }, [rawStats, filters.authProvider, filters.userType]);
+  }, [rawStats]);
 
   /** Paginated slice */
   const activityPage = useMemo<ActivityRow[]>(

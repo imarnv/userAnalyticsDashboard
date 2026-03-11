@@ -3,6 +3,7 @@ const { query } = require('express-validator');
 const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const analyticsController = require('../controllers/analyticsController');
+const { requireAuth } = require('../middleware/auth');
 const {
   RATE_LIMIT_WINDOW_MS,
   RATE_LIMIT_MAX_REQUESTS,
@@ -50,23 +51,24 @@ const dateRangeValidators = [
 // ─── Routes ──────────────────────────────────────────────────────────────────
 
 // GET /api/v1/analytics/overview
-router.get('/overview', standardLimiter, analyticsController.getOverview);
+router.get('/overview', requireAuth, standardLimiter, analyticsController.getOverview);
 
 // GET /api/v1/analytics/revenue-trend?months=5
 router.get(
   '/revenue-trend',
+  requireAuth,
   standardLimiter,
   [query('months').optional({ values: 'falsy' }).isInt({ min: 1, max: 24 }).withMessage('months must be an integer between 1 and 24')],
   analyticsController.getRevenueTrend,
 );
 
 // GET /api/v1/analytics/funnel?startDate=&endDate=  (expensive – lower limit)
-router.get('/funnel', expensiveLimiter, dateRangeValidators, analyticsController.getFunnel);
+router.get('/funnel', requireAuth, expensiveLimiter, dateRangeValidators, analyticsController.getFunnel);
 
 // GET /api/v1/analytics/users?startDate=&endDate=  (expensive – lower limit)
-router.get('/users', expensiveLimiter, dateRangeValidators, analyticsController.getUserAnalytics);
+router.get('/users', requireAuth, expensiveLimiter, dateRangeValidators, analyticsController.getUserAnalytics);
 
 // GET /api/v1/analytics/detailed
-router.get('/detailed', standardLimiter, analyticsController.getDetailedAnalytics);
+router.get('/detailed', requireAuth, standardLimiter, analyticsController.getDetailedAnalytics);
 
 module.exports = router;

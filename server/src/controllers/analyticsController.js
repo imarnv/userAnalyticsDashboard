@@ -62,8 +62,13 @@ async function getFunnel(req, res, next) {
 async function getUserAnalytics(req, res, next) {
   try {
     checkValidation(req);
-    const { startDate, endDate } = req.query;
-    const data = await analyticsService.getUserAnalytics(startDate, endDate);
+    const { startDate, endDate, country, city, userType, authProvider } = req.query;
+    const data = await analyticsService.getUserAnalytics(startDate, endDate, {
+      country,
+      city,
+      userType,
+      authProvider,
+    });
     res.json({ success: true, data });
   } catch (error) {
     logger.error('User analytics error:', { error: error.message, stack: error.stack });

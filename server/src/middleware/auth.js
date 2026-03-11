@@ -9,6 +9,18 @@ const requireAuth = async (req, res, next) => {
     const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
 
     if (!token) {
+      // Development bypass: if no token is provided in development, use the first user or a mock
+      if (process.env.NODE_ENV === 'development') {
+        const mockUser = await prisma.users.findFirst() || {
+          user_id: 1,
+          first_name: 'Dev',
+          last_name: 'Admin',
+          email: 'admin@example.com',
+          role: 'admin'
+        };
+        req.user = mockUser;
+        return next();
+      }
       return res.status(401).json({
         success: false,
         error: 'Access token required'
@@ -17,7 +29,7 @@ const requireAuth = async (req, res, next) => {
 
     // Verify token
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'default_secret_key');
-    
+
     // Get user from database using the user ID from the token
     const user = await prisma.users.findUnique({
       where: {

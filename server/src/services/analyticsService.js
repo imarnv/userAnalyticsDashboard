@@ -94,15 +94,16 @@ async function getFunnel(startDate, endDate) {
 }
 
 /** Get user analytics with date validation. */
-async function getUserAnalytics(startDate, endDate) {
+async function getUserAnalytics(startDate, endDate, filters = {}) {
   validateDateRange(startDate, endDate);
-  const cacheKey = buildCacheKey('analytics', 'users', startDate, endDate);
+  const { country, city, userType, authProvider } = filters;
+  const cacheKey = buildCacheKey('analytics', 'users', startDate, endDate, country, city, userType, authProvider);
   const cached = cache.get(cacheKey);
   if (cached) {
     logger.debug(`Cache HIT: ${cacheKey}`);
     return cached;
   }
-  const data = await getUserAnalyticsData(startDate, endDate);
+  const data = await getUserAnalyticsData(startDate, endDate, filters);
   cache.set(cacheKey, data, CACHE_TTL_SECONDS.USER_ANALYTICS);
   return data;
 }

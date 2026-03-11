@@ -1,16 +1,7 @@
-/**
- * React Error Boundary
- * Fixes Frontend Industry Standard #36 – prevent full app crashes from analytics errors.
- *
- * Usage:
- *   <ErrorBoundary fallback={<p>Something went wrong.</p>}>
- *     <YourComponent />
- *   </ErrorBoundary>
- */
-
 'use client';
 
 import React from 'react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 
 interface Props {
   children: React.ReactNode;
@@ -33,11 +24,9 @@ export class ErrorBoundary extends React.Component<Props, State> {
     return { hasError: true, error };
   }
 
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
-    this.props.onError?.(error, info);
-    // Log to structured console (not console.error raw object in production)
-    if (process.env.NODE_ENV === 'development') {
-      console.warn('[ErrorBoundary]', error.message, info.componentStack);
+  componentCatch(error: Error, info: React.ErrorInfo) {
+    if (this.props.onError) {
+      this.props.onError(error, info);
     }
   }
 
@@ -46,22 +35,20 @@ export class ErrorBoundary extends React.Component<Props, State> {
       if (this.props.fallback) return this.props.fallback;
 
       return (
-        <div
-          role="alert"
-          className="p-6 rounded-lg border border-red-200 bg-red-50 text-center"
-        >
-          <h2 className="text-lg font-semibold text-red-700 mb-2">
-            Something went wrong
-          </h2>
-          <p className="text-sm text-red-600 mb-4">
-            This section could not be loaded. Refresh the page or contact support
-            if the problem persists.
+        <div className="glass-card p-16 text-center border-rose-100 bg-white shadow-xl max-w-2xl mx-auto my-10">
+          <div className="w-20 h-20 bg-rose-50 rounded-[2rem] flex items-center justify-center mx-auto mb-8 border border-rose-100 shadow-inner">
+            <AlertCircle className="w-10 h-10 text-rose-500" />
+          </div>
+          <h2 className="text-3xl font-black text-neutral-900 tracking-tighter mb-4 uppercase">Fragment Collision</h2>
+          <p className="text-[10px] font-black text-neutral-400 mb-10 uppercase tracking-[0.25em] leading-relaxed max-w-sm mx-auto">
+            An unforeseen anomaly has disrupted this UI stream segment. The data cluster is temporarily out of sync.
           </p>
           <button
             onClick={() => this.setState({ hasError: false, error: null })}
-            className="px-4 py-2 bg-red-600 text-white text-sm rounded hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500"
+            className="flex items-center gap-3 mx-auto px-10 py-4 bg-neutral-900 text-white text-[10px] font-black rounded-2xl hover:bg-black transition-all uppercase tracking-[0.3em] shadow-2xl shadow-neutral-200"
           >
-            Try again
+            <RefreshCw className="w-4 h-4 animate-spin-slow" />
+            Re-Initialize Cluster
           </button>
         </div>
       );
