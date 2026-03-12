@@ -4,29 +4,21 @@ import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { ChevronDown, ArrowDown, Target, Zap, TrendingUp, Info } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { fetchFunnel } from '@/lib/api';
+import type { FunnelStep, FunnelData } from '@/types/api';
 import { LoadingSpinner } from './ui/loading-spinner';
 
-interface FunnelStep {
-  step: string;
-  count: number;
-  dropOff: number;
-  color?: string;
-}
-
-interface FunnelData {
-  funnel: FunnelStep[];
-  overall_conversion: number;
-}
-
 export function ConversionFunnelScreen() {
-  const [funnelData, setFunnelData] = useState<FunnelData | null>(null);
+  const [funnelData, setFunnelData] = useState<(FunnelData & { funnel: Array<FunnelStep & { color?: string }> }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     const loadFunnelData = async () => {
+      setLoading(true);
+      setError(null);
       try {
-        const data = await fetchFunnel('', '');
+        const data = await fetchFunnel();
         const funnelWithColors = data.funnel.map((step: FunnelStep, index: number) => ({
           ...step,
           color: getColorForIndex(index)
@@ -44,7 +36,7 @@ export function ConversionFunnelScreen() {
     };
 
     loadFunnelData();
-  }, []);
+  }, [retryCount]);
 
   const getColorForIndex = (index: number) => {
     const colors = [
@@ -85,7 +77,7 @@ export function ConversionFunnelScreen() {
     <div className="glass-card p-12 text-center max-w-lg mx-auto mt-10 bg-white border-neutral-100">
       <h2 className="text-xl font-black text-neutral-900 mb-2 uppercase tracking-tight">Sync Disruption</h2>
       <p className="text-neutral-500 text-sm mb-6 font-medium">{error}</p>
-      <button onClick={() => window.location.reload()} className="px-8 py-3 bg-indigo-600 text-white rounded-xl font-black uppercase text-[10px] tracking-widest">Re-Initialize</button>
+      <button onClick={() => setRetryCount(c => c + 1)} className="px-8 py-3 bg-indigo-600 text-white rounded-xl font-black uppercase text-[10px] tracking-widest">Re-Initialize</button>
     </div>
   );
 
@@ -178,7 +170,7 @@ export function ConversionFunnelScreen() {
             ].map((opt, idx) => (
               <div key={idx} className="flex items-center gap-4 p-5 rounded-2xl bg-neutral-50/50 border border-neutral-100 group hover:bg-emerald-50 transition-all cursor-default scale-100 hover:scale-[1.01]">
                 <div className="w-3 h-3 rounded-full bg-emerald-500/20 group-hover:bg-emerald-500/40 border border-emerald-500/30 shadow-[0_0_8px_rgba(16,185,129,0.2)]" />
-                <p className="text-sm text-neutral-600 font-bold tracking-tight uppercase tracking-widest">{opt}</p>
+                <p className="text-sm text-neutral-600 font-bold uppercase tracking-widest">{opt}</p>
               </div>
             ))}
           </div>

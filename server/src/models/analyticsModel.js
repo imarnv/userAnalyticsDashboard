@@ -1,524 +1,313 @@
+/**
+ * Analytics Model — Database queries for all analytics endpoints.
+ * Each function selects only required columns and uses exclusive end dates.
+ *
+ * @module models/analyticsModel
+ */
+
+/**
+ * @typedef {Object} OverviewData
+ * @property {number} visitors_today
+ * @property {number} logged_in_users_today
+ * @property {number} active_users_now
+ * @property {number} revenue_today
+ * @property {number} orders_today
+ * @property {number} refunds_today
+ * @property {Array<{action: string, user: string, time: Date}>} recent_activity
+ * @property {Array<{user: string, field: string, time: Date}>} recent_profile_updates
+ * @property {number} password_changes_today
+ * @property {number} profile_updates_today
+ */
+
+/**
+ * @typedef {Object} FunnelStep
+ * @property {string} step
+ * @property {number} count
+ * @property {number|null} dropOff
+ */
+
+/**
+ * @typedef {Object} FunnelResult
+ * @property {FunnelStep[]} funnel
+ * @property {number} overall_conversion
+ * @property {{start: string, end: string}} period
+ */
+
+/**
+ * @typedef {Object} DailyStat
+ * @property {string} date - ISO date (YYYY-MM-DD)
+ * @property {number} logins
+ * @property {number} registrations
+ * @property {number} password_changes
+ */
+
+/**
+ * @typedef {Object} UserAnalyticsResult
+ * @property {DailyStat[]} daily_stats
+ * @property {{guest: number, registered: number, total: number}} guest_vs_registered
+ * @property {{start: string, end: string}} period
+ */
+
+/**
+ * @typedef {Object} AnalyticsFilters
+ * @property {string} [country]
+ * @property {string} [city]
+ * @property {string} [userType]
+ * @property {string} [authProvider]
+ */
+
 const prisma = require('../prisma');
 const {
   ACTIVE_USER_THRESHOLD_MS,
   DEFAULT_FUNNEL_RANGE_DAYS,
   DEFAULT_USER_ANALYTICS_RANGE_DAYS,
   DEFAULT_REVENUE_MONTHS,
-  MAX_REVENUE_MONTHS,
+  MAX_QUERY_ROWS,
 } = require('../utils/constants');
+const {
+  getDateRange, toSafeNumber, getTodayRange, calculateDropOff,
+} = require('./analyticsHelpers');
+
+// ─── Overview ────────────────────────────────────────────────────────────────
 
 /**
- * Analytics Model
- * Contains all database logic for analytics operations.
- *
- * Fixes:
- *  - Backend #2  : BigInt fields serialized to String (JSON.stringify safe).
- *  - Backend #7  : Decimal/float amounts kept as precise strings; no parseFloat.
- *  - Backend #10 : Revenue trend already uses Promise.all.
- *  - Backend #13 : Shared getDateRange() eliminates repeated default-date logic.
+ * Fetch dashboard overview data (today's metrics).
+ * Runs all independent queries in parallel via Promise.all.
+ * @returns {Promise<OverviewData>}
  */
-
-// ─── Shared date-range utility ───────────────────────────────────────────────
-
-/**
- * Return { start, end } Date objects for a given ISO string pair.
- * Falls back to `defaultDays` lookback when values are absent.
- *
- * @param {string|undefined} startDate
- * @param {string|undefined} endDate
- * @param {number} defaultDays
- * @returns {{ start: Date, end: Date }}
- */
-function getDateRange(startDate, endDate, defaultDays) {
-  const start = startDate
-    ? new Date(startDate)
-    : new Date(Date.now() - defaultDays * 24 * 60 * 60 * 1000);
-  const end = endDate ? new Date(endDate) : new Date();
-  return { start, end };
-}
-
-/**
- * Safely convert a Prisma Decimal / BigInt / number to a plain JS number
- * while preserving two decimal places for currency values.
- * Uses string conversion to avoid floating-point loss of precision.
- *
- * @param {any} value
- * @returns {number}
- */
-function toSafeNumber(value) {
-  if (value == null) return 0;
-  // Prisma Decimal has a .toString() method
-  return parseFloat(String(value));
-}
-
-/**
- * Convert BigInt to a regular JS number (safe for IDs that fit in Number).
- * If the value may exceed Number.MAX_SAFE_INTEGER use String instead.
- * @param {bigint|null} value
- * @returns {number|null}
- */
-function bigIntToNumber(value) {
-  if (value == null) return null;
-  return Number(value);
-}
-
-
 async function getOverviewData() {
-  try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const fiveMinutesAgo = new Date(Date.now() - ACTIVE_USER_THRESHOLD_MS);
+  const { today, tomorrow } = getTodayRange();
+  const fiveMinutesAgo = new Date(Date.now() - ACTIVE_USER_THRESHOLD_MS);
+  const dateFilter = { gte: today, lt: tomorrow };
 
-    // Issue #22 - Run all independent queries in parallel
-    const [
-      visitorsToday,
-      loggedInUsersToday,
-      activeUsersNow,
-      revenueEvents,
-      ordersToday,
-      refundsToday,
-      recentActivityRaw,
-      recentProfileUpdatesRaw,
-      passwordChangesToday,
-      profileUpdatesToday,
-    ] = await Promise.all([
-      prisma.user_sessions.count({
-        where: { login_time: { gte: today, lt: tomorrow } },
-      }),
-      prisma.user_sessions.count({
-        where: { login_time: { gte: today, lt: tomorrow }, is_guest: false },
-      }),
-      prisma.user_sessions.count({
-        where: { logout_time: null, last_seen_at: { gte: fiveMinutesAgo } },
-      }),
-      prisma.user_activity.findMany({
-        where: {
-          event_type: 'payment_success',
-          event_time: { gte: today, lt: tomorrow },
-          amount: { not: null },
-        },
-        select: { amount: true, currency: true },
-      }),
-      prisma.user_activity.count({
-        where: { event_type: 'payment_success', event_time: { gte: today, lt: tomorrow } },
-      }),
-      prisma.user_activity.count({
-        where: { event_type: 'payment_failed', event_time: { gte: today, lt: tomorrow } },
-      }),
-      prisma.user_activity.findMany({
-        take: 5,
-        orderBy: { event_time: 'desc' },
-        include: { users: { select: { email: true } } },
-      }),
-      prisma.user_audit_log.findMany({
-        take: 5,
-        where: { action_type: 'profile_updated' },
-        orderBy: { created_at: 'desc' },
-        include: { users: { select: { email: true } } },
-      }),
-      prisma.user_audit_log.count({
-        where: { action_type: 'password_changed', created_at: { gte: today, lt: tomorrow } },
-      }),
-      prisma.user_audit_log.count({
-        where: { action_type: 'profile_updated', created_at: { gte: today, lt: tomorrow } },
-      }),
-    ]);
+  const [
+    visitorsToday, loggedInUsersToday, activeUsersNow,
+    revenueResult, ordersToday, refundsToday,
+    recentActivityRaw, recentProfileUpdatesRaw,
+    passwordChangesToday, profileUpdatesToday,
+  ] = await Promise.all([
+    prisma.user_sessions.count({ where: { login_time: dateFilter } }),
+    prisma.user_sessions.count({ where: { login_time: dateFilter, is_guest: false } }),
+    prisma.user_sessions.count({ where: { logout_time: null, last_seen_at: { gte: fiveMinutesAgo } } }),
+    prisma.user_activity.aggregate({
+      where: { event_type: 'payment_success', event_time: dateFilter, amount: { not: null } },
+      _sum: { amount: true },
+    }),
+    prisma.user_activity.count({ where: { event_type: 'payment_success', event_time: dateFilter } }),
+    prisma.user_activity.count({ where: { event_type: 'payment_failed', event_time: dateFilter } }),
+    prisma.user_activity.findMany({
+      take: 5,
+      orderBy: { event_time: 'desc' },
+      select: { event_type: true, event_time: true, is_guest: true, users: { select: { email: true } } },
+    }),
+    prisma.user_audit_log.findMany({
+      take: 5,
+      where: { action_type: 'profile_updated' },
+      orderBy: { created_at: 'desc' },
+      select: { created_at: true, users: { select: { email: true } } },
+    }),
+    prisma.user_audit_log.count({ where: { action_type: 'password_changed', created_at: dateFilter } }),
+    prisma.user_audit_log.count({ where: { action_type: 'profile_updated', created_at: dateFilter } }),
+  ]);
 
-    // Compute revenue – use toSafeNumber() to avoid Decimal precision loss (Backend #7)
-    let revenueToday = 0;
-    revenueEvents.forEach((event) => {
-      if (event.amount) {
-        revenueToday += toSafeNumber(event.amount);
-      }
-    });
+  const revenueToday = toSafeNumber(revenueResult._sum.amount);
 
-    const recentActivity = recentActivityRaw.map((activity) => ({
-      action: activity.event_type.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
-      user: activity.users?.email || (activity.is_guest ? 'Guest User' : 'Unknown User'),
-      time: activity.event_time,
-    }));
-
-    const recentProfileUpdates = recentProfileUpdatesRaw.map((update) => ({
-      user: update.users?.email || 'Unknown User',
+  return {
+    visitors_today: visitorsToday,
+    logged_in_users_today: loggedInUsersToday,
+    active_users_now: activeUsersNow,
+    revenue_today: revenueToday,
+    orders_today: ordersToday,
+    refunds_today: refundsToday,
+    recent_activity: recentActivityRaw.map((a) => ({
+      action: a.event_type.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
+      user: a.users?.email || (a.is_guest ? 'Guest User' : 'Unknown User'),
+      time: a.event_time,
+    })),
+    recent_profile_updates: recentProfileUpdatesRaw.map((u) => ({
+      user: u.users?.email || 'Unknown User',
       field: 'Profile Information',
-      time: update.created_at,
-    }));
-
-    return {
-      visitors_today: visitorsToday,
-      logged_in_users_today: loggedInUsersToday,
-      active_users_now: activeUsersNow,
-      revenue_today: revenueToday,
-      orders_today: ordersToday,
-      refunds_today: refundsToday,
-      recent_activity: recentActivity,
-      recent_profile_updates: recentProfileUpdates,
-      password_changes_today: passwordChangesToday,
-      profile_updates_today: profileUpdatesToday,
-      last_sensitive_change: recentActivity[0]?.time || null,
-    };
-  } catch (error) {
-    throw error;
-  }
+      time: u.created_at,
+    })),
+    password_changes_today: passwordChangesToday,
+    profile_updates_today: profileUpdatesToday,
+  };
 }
 
-// Get conversion funnel data
+// ─── Funnel ──────────────────────────────────────────────────────────────────
+
+/**
+ * Fetch conversion funnel step counts.
+ * All 5 independent counts run in parallel.
+ * @param {string} [startDate] - ISO-8601 date
+ * @param {string} [endDate]   - ISO-8601 date
+ * @returns {Promise<FunnelResult>}
+ */
 async function getFunnelData(startDate, endDate) {
-  try {
-    // getDateRange() eliminates duplicated default-date logic (Backend #13)
-    const { start, end } = getDateRange(startDate, endDate, DEFAULT_FUNNEL_RANGE_DAYS);
+  const { start, end } = getDateRange(startDate, endDate, DEFAULT_FUNNEL_RANGE_DAYS);
+  const dateFilter = { gte: start, lt: end };
 
-    // Visitors (all sessions)
-    const visitors = await prisma.user_sessions.count({
-      where: {
-        login_time: {
-          gte: start,
-          lt: end, // Issue #1
-        },
-      },
-    });
+  const [visitors, registered, addedToCart, checkoutStarted, paymentSuccess] = await Promise.all([
+    prisma.user_sessions.count({ where: { login_time: dateFilter } }),
+    prisma.user_sessions.count({ where: { login_time: dateFilter, is_guest: false } }),
+    prisma.user_activity.count({ where: { event_type: 'add_to_cart', event_time: dateFilter } }),
+    prisma.user_activity.count({ where: { event_type: 'checkout_started', event_time: dateFilter } }),
+    prisma.user_activity.count({ where: { event_type: 'payment_success', event_time: dateFilter } }),
+  ]);
 
-    // Registered users (sessions with user_id)
-    const registered = await prisma.user_sessions.count({
-      where: {
-        login_time: {
-          gte: start,
-          lt: end, // Issue #1
-        },
-        is_guest: false,
-      },
-    });
+  const overallConversion = visitors > 0
+    ? parseFloat(((paymentSuccess / visitors) * 100).toFixed(2))
+    : 0;
 
-    // Added to cart
-    const addedToCart = await prisma.user_activity.count({
-      where: {
-        event_type: 'add_to_cart',
-        event_time: {
-          gte: start,
-          lt: end, // Issue #1
-        },
-      },
-    });
-
-    // Checkout started
-    const checkoutStarted = await prisma.user_activity.count({
-      where: {
-        event_type: 'checkout_started',
-        event_time: {
-          gte: start,
-          lt: end, // Issue #1
-        },
-      },
-    });
-
-    // Payment success
-    const paymentSuccess = await prisma.user_activity.count({
-      where: {
-        event_type: 'payment_success',
-        event_time: {
-          gte: start,
-          lt: end, // Issue #1
-        },
-      },
-    });
-
-    // Calculate drop-off rates
-    const calculateDropOff = (current, previous) => {
-      if (previous === 0) return 0;
-      return Math.round(((previous - current) / previous) * 100);
-    };
-
-    const funnel = [
-      {
-        step: 'Visitors',
-        count: visitors,
-        dropOff: 0,
-      },
-      {
-        step: 'Registered Users',
-        count: registered,
-        dropOff: calculateDropOff(registered, visitors),
-      },
-      {
-        step: 'Added to Cart',
-        count: addedToCart,
-        dropOff: calculateDropOff(addedToCart, registered),
-      },
-      {
-        step: 'Checkout Started',
-        count: checkoutStarted,
-        dropOff: calculateDropOff(checkoutStarted, addedToCart),
-      },
-      {
-        step: 'Payment Success',
-        count: paymentSuccess,
-        dropOff: calculateDropOff(paymentSuccess, checkoutStarted),
-      },
-    ];
-
-    // Overall conversion rate
-    const overallConversion = visitors > 0 ? ((paymentSuccess / visitors) * 100).toFixed(2) : 0;
-
-    return {
-      funnel,
-      overall_conversion: parseFloat(overallConversion),
-      period: {
-        start: start.toISOString(),
-        end: end.toISOString(),
-      },
-    };
-  } catch (error) {
-    throw error;
-  }
+  return {
+    funnel: [
+      { step: 'Visitors', count: visitors, dropOff: 0 },
+      { step: 'Registered Users', count: registered, dropOff: calculateDropOff(registered, visitors) },
+      { step: 'Added to Cart', count: addedToCart, dropOff: calculateDropOff(addedToCart, registered) },
+      { step: 'Checkout Started', count: checkoutStarted, dropOff: calculateDropOff(checkoutStarted, addedToCart) },
+      { step: 'Payment Success', count: paymentSuccess, dropOff: calculateDropOff(paymentSuccess, checkoutStarted) },
+    ],
+    overall_conversion: overallConversion,
+    period: { start: start.toISOString(), end: end.toISOString() },
+  };
 }
 
-// Get user analytics
+// ─── User Analytics ──────────────────────────────────────────────────────────
+
+/**
+ * Build Prisma where clauses from validated filter params.
+ * @param {Date} start @param {Date} nextDay
+ * @param {AnalyticsFilters} filters
+ * @returns {import('@prisma/client').Prisma.user_activityWhereInput}
+ */
+function buildActivityWhere(start, nextDay, filters) {
+  const where = { event_time: { gte: start, lt: nextDay } };
+  if (filters.country && filters.country !== 'all') where.geo_country = filters.country;
+  if (filters.city && filters.city !== 'all') where.geo_city = filters.city;
+  if (filters.userType && filters.userType !== 'all') where.is_guest = filters.userType === 'guest';
+  return where;
+}
+
+/**
+ * Fetch daily stats (logins, registrations, password changes).
+ * @param {string} [startDate] - ISO-8601 date
+ * @param {string} [endDate]   - ISO-8601 date
+ * @param {AnalyticsFilters} [filters]
+ * @returns {Promise<UserAnalyticsResult>}
+ */
 async function getUserAnalyticsData(startDate, endDate, filters = {}) {
-  try {
-    const { start, end } = getDateRange(startDate, endDate, DEFAULT_USER_ANALYTICS_RANGE_DAYS);
-    // Standardize to exclusive end date for internal consistency (issue #1)
-    const nextDay = new Date(end);
-    nextDay.setDate(nextDay.getDate() + 1);
-    nextDay.setHours(0, 0, 0, 0);
+  const { start, end } = getDateRange(startDate, endDate, DEFAULT_USER_ANALYTICS_RANGE_DAYS);
+  const nextDay = new Date(end);
+  nextDay.setDate(nextDay.getDate() + 1);
+  nextDay.setHours(0, 0, 0, 0);
 
-    const { country, city, userType, authProvider } = filters;
-    const whereClause = {
-      event_time: {
-        gte: start,
-        lt: nextDay,
-      }
-    };
+  const where = buildActivityWhere(start, nextDay, filters);
 
-    if (country && country !== 'all') whereClause.geo_country = country;
-    if (city && city !== 'all') whereClause.geo_city = city;
-    if (userType && userType !== 'all') {
-      whereClause.is_guest = userType === 'guest';
-    }
-    // Auth provider might be stored in metadata or a specific column depending on schema
-    // Assuming authProvider is filtered by event_type or metadata if needed. 
-    // The review mentioned event_type/auth-provider fields.
+  const regTypes = ['register_email', 'register_google'];
+  const filteredRegTypes = (filters.authProvider && filters.authProvider !== 'all')
+    ? regTypes.filter((t) => t.includes(filters.authProvider.toLowerCase()))
+    : regTypes;
 
-    // Group by date
-    const dateMap = new Map();
+  const [logins, registrations, passwordChanges, guestCount, registeredCount] = await Promise.all([
+    prisma.user_activity.findMany({
+      where: { ...where, event_type: 'login_success' },
+      select: { event_time: true },
+      take: MAX_QUERY_ROWS,
+      orderBy: { event_time: 'asc' },
+    }),
+    prisma.user_activity.findMany({
+      where: { ...where, event_type: { in: filteredRegTypes } },
+      select: { event_time: true },
+      take: MAX_QUERY_ROWS,
+      orderBy: { event_time: 'asc' },
+    }),
+    prisma.user_audit_log.findMany({
+      where: { action_type: 'password_changed', created_at: { gte: start, lt: nextDay } },
+      select: { created_at: true },
+      take: MAX_QUERY_ROWS,
+      orderBy: { created_at: 'asc' },
+    }),
+    prisma.user_activity.count({ where: { ...where, is_guest: true } }),
+    prisma.user_activity.count({ where: { ...where, is_guest: false } }),
+  ]);
 
-    // Logins per day
-    const loginWhere = { ...whereClause, event_type: 'login_success' };
-    if (authProvider && authProvider !== 'all') {
-      // Logic for filtering by auth provider (e.g., event_type or metadata)
-      // For now, let's assume it's part of event_type or similar
-    }
+  const dateMap = new Map();
+  const ensure = (d) => dateMap.has(d) || dateMap.set(d, { date: d, logins: 0, registrations: 0, password_changes: 0 });
 
-    const logins = await prisma.user_activity.findMany({
-      where: loginWhere,
-      select: {
-        event_time: true,
-      },
-    });
+  for (const r of logins) { const d = r.event_time.toISOString().split('T')[0]; ensure(d); dateMap.get(d).logins++; }
+  for (const r of registrations) { const d = r.event_time.toISOString().split('T')[0]; ensure(d); dateMap.get(d).registrations++; }
+  for (const r of passwordChanges) { const d = r.created_at.toISOString().split('T')[0]; ensure(d); dateMap.get(d).password_changes++; }
 
-    logins.forEach((login) => {
-      const date = login.event_time.toISOString().split('T')[0];
-      if (!dateMap.has(date)) {
-        dateMap.set(date, { date, logins: 0, registrations: 0, password_changes: 0 });
-      }
-      dateMap.get(date).logins++;
-    });
-
-    // Registrations per day
-    const regTypes = ['register_email', 'register_google'];
-    const filteredRegTypes = authProvider && authProvider !== 'all'
-      ? regTypes.filter(t => t.includes(authProvider.toLowerCase()))
-      : regTypes;
-
-    const registrations = await prisma.user_activity.findMany({
-      where: {
-        ...whereClause,
-        event_type: {
-          in: filteredRegTypes,
-        },
-      },
-      select: {
-        event_time: true,
-        event_type: true,
-      },
-    });
-
-    registrations.forEach((reg) => {
-      const date = reg.event_time.toISOString().split('T')[0];
-      if (!dateMap.has(date)) {
-        dateMap.set(date, { date, logins: 0, registrations: 0, password_changes: 0 });
-      }
-      dateMap.get(date).registrations++;
-    });
-
-    // Password changes per day (from user_audit_log)
-    // Audit log doesn't have geo/guest info usually, so we only apply date filter
-    const passwordChanges = await prisma.user_audit_log.findMany({
-      where: {
-        action_type: 'password_changed',
-        created_at: {
-          gte: start,
-          lt: nextDay,
-        },
-      },
-      select: {
-        created_at: true,
-      },
-    });
-
-    passwordChanges.forEach((change) => {
-      const date = change.created_at.toISOString().split('T')[0];
-      if (!dateMap.has(date)) {
-        dateMap.set(date, { date, logins: 0, registrations: 0, password_changes: 0 });
-      }
-      dateMap.get(date).password_changes++;
-    });
-
-    // Convert to array and sort by date
-    const dailyStats = Array.from(dateMap.values()).sort((a, b) => a.date.localeCompare(b.date));
-
-    // Guest vs Registered split
-    const guestWhere = { ...whereClause, is_guest: true };
-    const regWhere = { ...whereClause, is_guest: false };
-
-    const [guestCount, registeredCount] = await Promise.all([
-      prisma.user_activity.count({ where: guestWhere }),
-      prisma.user_activity.count({ where: regWhere }),
-    ]);
-
-    return {
-      daily_stats: dailyStats,
-      guest_vs_registered: {
-        guest: guestCount,
-        registered: registeredCount,
-        total: guestCount + registeredCount,
-      },
-      period: {
-        start: start.toISOString(),
-        end: end.toISOString(),
-      },
-    };
-  } catch (error) {
-    throw error;
-  }
+  return {
+    daily_stats: Array.from(dateMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+    guest_vs_registered: { guest: guestCount, registered: registeredCount, total: guestCount + registeredCount },
+    period: { start: start.toISOString(), end: end.toISOString() },
+  };
 }
 
-// Get revenue trend (last N months)
+// ─── Revenue Trend ───────────────────────────────────────────────────────────
+
+/**
+ * Fetch monthly revenue for the last N months using aggregation.
+ * Month arithmetic handled via Date.setMonth (safe across year boundaries).
+ * @param {number} [months]
+ * @returns {Promise<Array<{month: string, revenue: number}>>}
+ */
 async function getRevenueTrendData(months = DEFAULT_REVENUE_MONTHS) {
-  try {
-    const monthsArray = [];
-    const now = new Date();
+  const now = new Date();
+  const monthsArray = [];
 
-    for (let i = 0; i < parseInt(months); i++) {
-      const date = new Date(now.getFullYear(), now.getMonth(), 1);
-      date.setMonth(date.getMonth() - i);
-
-      const monthStart = new Date(date.getFullYear(), date.getMonth(), 1);
-      const monthEnd = new Date(date.getFullYear(), date.getMonth() + 1, 1); // Use LT tomorrow for consistency
-
-      monthsArray.push({
-        month: date.toLocaleString('default', { month: 'short' }),
-        start: monthStart,
-        end: monthEnd,
-      });
-    }
-
-    // Reverse to show oldest to newest
-    monthsArray.reverse();
-
-    const revenueData = await Promise.all(
-      monthsArray.map(async ({ month, start, end }) => {
-        const events = await prisma.user_activity.findMany({
-          where: {
-            event_type: 'payment_success',
-            event_time: {
-              gte: start,
-              lt: end, // Exclusive end date (issue #1)
-            },
-            amount: {
-              not: null,
-            },
-          },
-          select: {
-            amount: true,
-          },
-        });
-
-        // toSafeNumber() preserves decimal precision (Backend #7)
-        let revenue = 0;
-        events.forEach((event) => {
-          if (event.amount) revenue += toSafeNumber(event.amount);
-        });
-
-        return { month, revenue };
-      })
-    );
-
-    return revenueData;
-  } catch (error) {
-    throw error;
+  for (let i = 0; i < months; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth(), 1);
+    d.setMonth(d.getMonth() - i);
+    monthsArray.push({
+      month: d.toLocaleString('en-US', { month: 'short' }),
+      start: new Date(d.getFullYear(), d.getMonth(), 1),
+      end: new Date(d.getFullYear(), d.getMonth() + 1, 1),
+    });
   }
+  monthsArray.reverse();
+
+  const results = await Promise.all(
+    monthsArray.map(async ({ month, start, end }) => {
+      const agg = await prisma.user_activity.aggregate({
+        where: { event_type: 'payment_success', event_time: { gte: start, lt: end }, amount: { not: null } },
+        _sum: { amount: true },
+      });
+      return { month, revenue: toSafeNumber(agg._sum.amount) };
+    }),
+  );
+  return results;
 }
 
-// Get detailed analytics for charts and advanced metrics
+// ─── Detailed ────────────────────────────────────────────────────────────────
+
+/**
+ * Fetch signup method breakdown + review count.
+ * @returns {Promise<{signup_methods: Array<{name: string, value: number, color: string}>, top_certifications: Array<never>, reviews_submitted: number}>}
+ */
 async function getDetailedAnalyticsData() {
-  try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
+  const { today, tomorrow } = getTodayRange();
+  const dateFilter = { gte: today, lt: tomorrow };
 
-    // Get signup methods breakdown (email vs google registrations)
-    const registrationCounts = await prisma.user_activity.groupBy({
+  const [registrationCounts, reviewCount] = await Promise.all([
+    prisma.user_activity.groupBy({
       by: ['event_type'],
-      where: {
-        event_type: {
-          in: ['register_email', 'register_google']
-        },
-        event_time: {
-          gte: today,
-          lt: tomorrow,
-        },
-      },
-      _count: {
-        event_type: true,
-      },
-    });
+      where: { event_type: { in: ['register_email', 'register_google'] }, event_time: dateFilter },
+      _count: { event_type: true },
+    }),
+    prisma.user_activity.count({ where: { event_type: 'review_submitted', event_time: dateFilter } }),
+  ]);
 
-    // Format signup methods data
-    const signupMethods = registrationCounts.map(item => ({
+  return {
+    signup_methods: registrationCounts.map((item) => ({
       name: item.event_type === 'register_email' ? 'Email' : 'Google',
       value: item._count.event_type,
-      color: item.event_type === 'register_email' ? '#3b82f6' : '#10b981' // blue for email, green for google
-    }));
-
-    // If no registrations today, return empty array (no mock data in production)
-    // Issue #12 - hardcoded fallback data removed
-
-    // Get review submissions
-    const reviewCount = await prisma.user_activity.count({
-      where: {
-        event_type: 'review_submitted',
-        event_time: {
-          gte: today,
-          lt: tomorrow,
-        },
-      },
-    });
-
-    // Issue #12 - top certifications data should come from product/order tables.
-    // Returning empty array until product catalog integration is available.
-    const topCertifications = [];
-
-    return {
-      signup_methods: signupMethods,
-      top_certifications: topCertifications,
-      reviews_submitted: reviewCount,
-    };
-  } catch (error) {
-    throw error;
-  }
+      color: item.event_type === 'register_email' ? '#3b82f6' : '#10b981',
+    })),
+    top_certifications: [],
+    reviews_submitted: reviewCount,
+  };
 }
 
 module.exports = {

@@ -4,45 +4,73 @@ const logger = require('../utils/logger');
 const AppError = require('../utils/AppError');
 
 /**
- * Analytics Controller
- * HTTP handling ONLY. Business logic lives in analyticsService.js.
- * Secure error messages; all inputs validated via express-validator.
+ * Analytics Controller — HTTP handling only.
+ * Business logic lives in analyticsService.js.
  *
- * Fixes:
- *  - Backend #16 : checkValidation throws AppError – no accidental double-response.
+ * @module controllers/analyticsController
+ */
+
+/**
+ * @typedef {import('../models/analyticsModel').OverviewData} OverviewData
+ * @typedef {import('../models/analyticsModel').FunnelResult} FunnelResult
+ * @typedef {import('../models/analyticsModel').UserAnalyticsResult} UserAnalyticsResult
  */
 
 /**
  * Extract validated params or throw an AppError (400).
- * Callers no longer need a if(!check) return guard.
- * Fixes Backend Issue #16.
  * @param {import('express').Request} req
+ * @throws {AppError}
  */
 function checkValidation(req) {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     throw new AppError(
       errors.array().map((e) => e.msg).join('; '),
-      400
+      400,
     );
   }
 }
 
 /**
+ * Shared error handler: logs only unexpected (5xx) errors at error level.
+ * Validation/client errors are not logged (expected traffic).
+ *
+ * @param {Error} error
+ * @param {import('express').Request} req
+ * @param {string} context
+ * @param {import('express').NextFunction} next
+ */
+function handleControllerError(error, req, context, next) {
+  if (!error.isOperational) {
+    logger.error(`${context} error`, {
+      error: error.message,
+      userId: req.user?.user_id,
+      path: req.originalUrl,
+    });
+  }
+  next(error);
+}
+
+/**
  * GET /api/v1/analytics/overview
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {import('express').NextFunction} next
  */
 async function getOverview(req, res, next) {
   try {
     const data = await analyticsService.getOverview();
     res.json({ success: true, data });
   } catch (error) {
-    logger.error('Overview analytics error:', { error: error.message, stack: error.stack, userId: req.user?.id });
-    next(error);
+    handleControllerError(error, req, 'Overview analytics', next);
   }
 }
 
 /**
  * GET /api/v1/analytics/funnel?startDate=&endDate=
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {import('express').NextFunction} next
  */
 async function getFunnel(req, res, next) {
   try {
@@ -51,56 +79,58 @@ async function getFunnel(req, res, next) {
     const data = await analyticsService.getFunnel(startDate, endDate);
     res.json({ success: true, data });
   } catch (error) {
-    logger.error('Funnel analytics error:', { error: error.message, stack: error.stack });
-    next(error);
+    handleControllerError(error, req, 'Funnel analytics', next);
   }
 }
 
 /**
- * GET /api/v1/analytics/users?startDate=&endDate=
+ * GET /api/v1/analytics/users?startDate=&endDate=&country=&city=&userType=&authProvider=
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {import('express').NextFunction} next
  */
 async function getUserAnalytics(req, res, next) {
   try {
     checkValidation(req);
     const { startDate, endDate, country, city, userType, authProvider } = req.query;
     const data = await analyticsService.getUserAnalytics(startDate, endDate, {
-      country,
-      city,
-      userType,
-      authProvider,
+      country, city, userType, authProvider,
     });
     res.json({ success: true, data });
   } catch (error) {
-    logger.error('User analytics error:', { error: error.message, stack: error.stack });
-    next(error);
+    handleControllerError(error, req, 'User analytics', next);
   }
 }
 
 /**
  * GET /api/v1/analytics/revenue-trend?months=5
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {import('express').NextFunction} next
  */
 async function getRevenueTrend(req, res, next) {
   try {
     checkValidation(req);
-    const months = req.query.months || 5;
+    const { months } = req.query;
     const data = await analyticsService.getRevenueTrend(months);
     res.json({ success: true, data });
   } catch (error) {
-    logger.error('Revenue trend error:', { error: error.message, stack: error.stack });
-    next(error);
+    handleControllerError(error, req, 'Revenue trend', next);
   }
 }
 
 /**
  * GET /api/v1/analytics/detailed
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {import('express').NextFunction} next
  */
 async function getDetailedAnalytics(req, res, next) {
   try {
     const data = await analyticsService.getDetailedAnalytics();
     res.json({ success: true, data });
   } catch (error) {
-    logger.error('Detailed analytics error:', { error: error.message, stack: error.stack });
-    next(error);
+    handleControllerError(error, req, 'Detailed analytics', next);
   }
 }
 

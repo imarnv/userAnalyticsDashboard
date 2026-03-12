@@ -103,10 +103,13 @@ export interface UserProfile {
 
 // ─── Filter state ────────────────────────────────────────────────────────────
 
+export type CountryFilter = 'all' | 'us' | 'uk' | 'ca' | 'in';
+export type CityFilter = 'all' | 'nyc' | 'sf' | 'la';
+
 export interface UserAnalyticsFilters {
   dateRange: 'last7days' | 'last30days' | 'last90days';
-  country: string;
-  city: string;
+  country: CountryFilter;
+  city: CityFilter;
   userType: 'all' | 'guest' | 'registered';
   authProvider: 'all' | 'email' | 'google';
 }

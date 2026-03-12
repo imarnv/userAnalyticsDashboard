@@ -3,22 +3,13 @@
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { fetchUser } from '@/lib/api';
+import type { UserProfile } from '@/types/api';
 import { LoadingSpinner } from './ui/loading-spinner';
 import { User, Mail, Shield, Calendar, Fingerprint, Info, LogOut } from 'lucide-react';
 import { Badge } from './ui/badge';
 
-interface UserData {
-  user_id: number;
-  first_name: string;
-  last_name: string;
-  email: string;
-  auth_provider: string;
-  password_changed_at: string;
-  isDemo?: boolean;
-}
-
 export function ProfileDashboard() {
-  const [userData, setUserData] = useState<UserData | null>(null);
+  const [userData, setUserData] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
@@ -31,8 +22,8 @@ export function ProfileDashboard() {
       try {
         const profile = await fetchUser();
         if (!cancelled) setUserData({ ...profile, isDemo: profile.isDemo ?? false });
-      } catch (err: any) {
-        if (!cancelled) setError(err.message);
+      } catch (err: unknown) {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load profile');
       } finally {
         if (!cancelled) setLoading(false);
       }

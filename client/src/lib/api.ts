@@ -59,11 +59,8 @@ async function withRetry<T>(
     } catch (err) {
       lastError = err;
       const status = (err as AxiosError)?.response?.status;
-      // Do not retry on 4xx client errors (except 429 rate-limit)
-      if (status && status < 500 && status !== 429) throw err;
-      if (!RETRYABLE_STATUSES.has(status as number) && status !== undefined && status >= 400) {
-        throw err;
-      }
+      // Only retry on transient/server errors
+      if (status !== undefined && !RETRYABLE_STATUSES.has(status)) throw err;
       if (attempt < maxRetries) {
         await new Promise((r) => setTimeout(r, RETRY_BASE_DELAY_MS * 2 ** attempt));
       }

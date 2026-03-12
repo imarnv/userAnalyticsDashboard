@@ -1,53 +1,40 @@
 const prisma = require('../prisma');
 
 /**
- * User Model
- * Contains all database logic for user operations
+ * @typedef {Object} UserProfile
+ * @property {number}      user_id
+ * @property {string}      first_name
+ * @property {string}      last_name
+ * @property {string}      email
+ * @property {string}      auth_provider
+ * @property {Date|null}   password_changed_at
  */
 
-// Get user profile by ID
+/** @param {number} userId @returns {Promise<UserProfile|null>} */
 async function getUserById(userId) {
-  try {
-    const user = await prisma.users.findUnique({
-      where: {
-        user_id: Number(userId) // Ensure it's a number for Prisma
-      },
-      select: {
-        user_id: true,
-        first_name: true,
-        last_name: true,
-        email: true,
-        auth_provider: true,
-        password_changed_at: true,
-      }
-    });
-
-    return user;
-  } catch (error) {
-    throw error;
-  }
+  return prisma.users.findUnique({
+    where: { user_id: Number(userId) },
+    select: {
+      user_id: true,
+      first_name: true,
+      last_name: true,
+      email: true,
+      auth_provider: true,
+      password_changed_at: true,
+    },
+  });
 }
 
-// Get demo user for unauthenticated access
-async function getDemoUser() {
-  try {
-    // Return a sample user for demo purposes
-    const demoUser = {
-      user_id: 1,
-      first_name: 'Demo',
-      last_name: 'User',
-      email: 'demo@example.com',
-      auth_provider: 'email',
-      password_changed_at: new Date().toISOString()
-    };
-
-    return demoUser;
-  } catch (error) {
-    throw error;
-  }
+/** Returns a hardcoded demo user (dev only). */
+function getDemoUser() {
+  return {
+    user_id: 1,
+    first_name: 'Demo',
+    last_name: 'User',
+    email: 'demo@example.com',
+    auth_provider: 'email',
+    password_changed_at: new Date().toISOString(),
+  };
 }
 
-module.exports = {
-  getUserById,
-  getDemoUser,
-};
+module.exports = { getUserById, getDemoUser };

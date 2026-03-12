@@ -217,7 +217,7 @@ export function useUserAnalytics(): UseUserAnalyticsReturn {
           event: 'Password Change',
           count: day.password_changes,
           userType: 'Registered',
-          authProvider: 'EMAIL',
+          authProvider: 'N/A',
         });
     }
     return rows;
